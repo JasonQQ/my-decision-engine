@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 
@@ -9,10 +10,11 @@ import javax.persistence.*;
  * 变量项实体
  * 变量集中的具体变量
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "variable_item")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class VariableItem extends BaseEntity {
 
     @Id
@@ -64,4 +66,4 @@ public class VariableItem extends BaseEntity {
         DATE,       // 日期
         OBJECT      // 对象
     }
-} 
+}

@@ -1,63 +1,61 @@
 package com.decision.engine.sdk.config;
 
-
+import java.net.URI;
+import java.util.regex.Pattern;
 
 /**
- * SDK配置
+ * Immutable-by-convention SDK configuration. All timeouts and retry settings configured here
+ * are actually applied by {@code DecisionEngineClient} (the previous implementation silently
+ * ignored them).
  */
 public class SdkConfig {
 
-    /**
-     * 决策引擎API地址
-     */
+    private static final Pattern API_VERSION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,15}");
+    private static final Pattern ENVIRONMENT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,31}");
+
+    /** Base URL of the Decision Engine API, e.g. {@code https://decision.example.com}. */
     private String apiUrl = "http://localhost:8080";
 
-    /**
-     * 连接超时时间（毫秒）
-     */
+    /** TCP connect timeout in milliseconds. */
     private int connectTimeout = 5000;
 
-    /**
-     * 读取超时时间（毫秒）
-     */
+    /** Per-request timeout (time to first response) in milliseconds. */
     private int readTimeout = 30000;
 
-    /**
-     * 最大重试次数
-     */
+    /** Number of retries after the first attempt for transient failures. */
     private int maxRetries = 3;
 
-    /**
-     * 重试间隔（毫秒）
-     */
+    /** Base retry backoff in milliseconds (exponential, no jitter). */
     private long retryInterval = 1000;
 
-    /**
-     * 是否启用日志
-     */
+    /** Kept for configuration compatibility; verbose HTTP logging is not enabled by default. */
     private boolean enableLogging = true;
 
-    /**
-     * API版本
-     */
+    /** API version path segment, e.g. {@code v1}. */
     private String apiVersion = "v1";
 
-    /**
-     * 认证令牌
-     */
+    /** Optional bearer token. */
     private String authToken;
 
-    /**
-     * 用户代理
-     */
+    /** HTTP User-Agent header. */
     private String userAgent = "DecisionEngineSDK/1.0.0";
 
-    // Constructors
-    public SdkConfig() {}
+    /** Optional default environment sent with every request. */
+    private String defaultEnvironment;
 
-    public SdkConfig(String apiUrl, int connectTimeout, int readTimeout, int maxRetries, 
-                    long retryInterval, boolean enableLogging, String apiVersion, 
-                    String authToken, String userAgent) {
+    public SdkConfig() {
+    }
+
+    public SdkConfig(String apiUrl, int connectTimeout, int readTimeout, int maxRetries,
+                     long retryInterval, boolean enableLogging, String apiVersion,
+                     String authToken, String userAgent) {
+        this(apiUrl, connectTimeout, readTimeout, maxRetries, retryInterval, enableLogging,
+                apiVersion, authToken, userAgent, null);
+    }
+
+    public SdkConfig(String apiUrl, int connectTimeout, int readTimeout, int maxRetries,
+                     long retryInterval, boolean enableLogging, String apiVersion,
+                     String authToken, String userAgent, String defaultEnvironment) {
         this.apiUrl = apiUrl;
         this.connectTimeout = connectTimeout;
         this.readTimeout = readTimeout;
@@ -67,9 +65,51 @@ public class SdkConfig {
         this.apiVersion = apiVersion;
         this.authToken = authToken;
         this.userAgent = userAgent;
+        this.defaultEnvironment = defaultEnvironment;
+        validate();
     }
 
-    // Getters and Setters
+    /** Validates the configuration eagerly so misconfiguration fails at construction time. */
+    public void validate() {
+        if (apiUrl == null || apiUrl.isBlank()) {
+            throw new IllegalArgumentException("apiUrl must not be blank");
+        }
+        URI uri;
+        try {
+            uri = URI.create(apiUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("apiUrl is not a valid URI: " + apiUrl, e);
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
+            throw new IllegalArgumentException("apiUrl must use http or https: " + apiUrl);
+        }
+        if (uri.getHost() == null || uri.getHost().isBlank()) {
+            throw new IllegalArgumentException("apiUrl must contain a host: " + apiUrl);
+        }
+        if (connectTimeout <= 0) {
+            throw new IllegalArgumentException("connectTimeout must be positive");
+        }
+        if (readTimeout <= 0) {
+            throw new IllegalArgumentException("readTimeout must be positive");
+        }
+        if (maxRetries < 0) {
+            throw new IllegalArgumentException("maxRetries must not be negative");
+        }
+        if (retryInterval < 0) {
+            throw new IllegalArgumentException("retryInterval must not be negative");
+        }
+        if (apiVersion == null || !API_VERSION.matcher(apiVersion).matches()) {
+            throw new IllegalArgumentException("apiVersion has an invalid format");
+        }
+        if (defaultEnvironment != null && !ENVIRONMENT.matcher(defaultEnvironment).matches()) {
+            throw new IllegalArgumentException("defaultEnvironment has an invalid format");
+        }
+        if (userAgent == null || userAgent.isBlank()) {
+            throw new IllegalArgumentException("userAgent must not be blank");
+        }
+    }
+
     public String getApiUrl() {
         return apiUrl;
     }
@@ -142,7 +182,14 @@ public class SdkConfig {
         this.userAgent = userAgent;
     }
 
-    // Builder pattern
+    public String getDefaultEnvironment() {
+        return defaultEnvironment;
+    }
+
+    public void setDefaultEnvironment(String defaultEnvironment) {
+        this.defaultEnvironment = defaultEnvironment;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -157,6 +204,7 @@ public class SdkConfig {
         private String apiVersion = "v1";
         private String authToken;
         private String userAgent = "DecisionEngineSDK/1.0.0";
+        private String defaultEnvironment;
 
         public Builder apiUrl(String apiUrl) {
             this.apiUrl = apiUrl;
@@ -203,9 +251,15 @@ public class SdkConfig {
             return this;
         }
 
+        public Builder defaultEnvironment(String defaultEnvironment) {
+            this.defaultEnvironment = defaultEnvironment;
+            return this;
+        }
+
         public SdkConfig build() {
-            return new SdkConfig(apiUrl, connectTimeout, readTimeout, maxRetries, 
-                               retryInterval, enableLogging, apiVersion, authToken, userAgent);
+            return new SdkConfig(apiUrl, connectTimeout, readTimeout, maxRetries,
+                    retryInterval, enableLogging, apiVersion, authToken, userAgent,
+                    defaultEnvironment);
         }
     }
-} 
+}

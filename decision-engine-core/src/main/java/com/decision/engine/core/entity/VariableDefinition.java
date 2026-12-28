@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 
@@ -9,10 +10,11 @@ import javax.persistence.*;
  * 变量定义实体
  * 用于变量超市，定义所有可用的变量
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "variable_definition")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class VariableDefinition extends BaseEntity {
 
     @Id
@@ -89,4 +91,4 @@ public class VariableDefinition extends BaseEntity {
         CALCULATED, // 计算得出
         EXTERNAL    // 外部接口
     }
-} 
+}

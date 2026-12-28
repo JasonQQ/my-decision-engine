@@ -1,100 +1,94 @@
 server:
-  port: 8080
-  servlet:
-    context-path: /
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
 
 spring:
   application:
     name: decision-engine-api
-  
-  # 数据库配置
-  datasource:
-    url: jdbc:h2:mem:decision_engine
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: 
-  
-  # JPA配置
-  jpa:
-    hibernate:
-      ddl-auto: create-drop
-    show-sql: true
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.H2Dialect
-        format_sql: true
-  
-  # Redis配置
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+  # Redis is the authoritative store for strategy releases, deployments, request locks
+  # and decision outcomes. Keys are namespaced by decision.engine.key-prefix.
   redis:
-    host: localhost
-    port: 6379
-    database: 0
-    timeout: 5000ms
-    lettuce:
-      pool:
-        max-active: 8
-        max-idle: 8
-        min-idle: 0
-        max-wait: -1ms
-  
-  # Kafka配置
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    timeout: 2s
+    connect-timeout: 2s
+
+  # Kafka is optional (see decision.engine.kafka.enabled). It carries completed-decision
+  # events only and is never on the synchronous decision critical path.
   kafka:
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      # The API must start even when Kafka is temporarily unavailable.
+      fail-fast: false
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
       acks: all
-      retries: 3
-    consumer:
-      group-id: decision-engine-group
-      auto-offset-reset: earliest
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      properties:
+        enable.idempotence: true
+        # Bounded blocking so a Kafka outage cannot stall request threads for 60s.
+        max.block.ms: 1000
+        request.timeout.ms: 3000
+        delivery.timeout.ms: 5000
 
-# 决策引擎配置
 decision:
   engine:
-    # 规则引擎配置
+    infrastructure: ${DECISION_ENGINE_INFRASTRUCTURE:redis}
+    key-prefix: ${DECISION_ENGINE_KEY_PREFIX:decision-engine}
+    default-environment: ${DECISION_ENGINE_DEFAULT_ENVIRONMENT:prod}
+    outcome-ttl: 24h
+    request-lock-lease: 5m
+    max-input-entries: 200
     drools:
       cache-size: 100
-      cache-ttl: 3600
-    
-    # Redis配置
-    redis:
-      result-ttl: 86400  # 24小时
-      cache-ttl: 604800  # 7天
-    
-    # Kafka配置
+      cache-ttl: 1h
+    execution:
+      max-firings: 10000
+    validation:
+      max-rules: 200
+      max-rule-content-length: 100000
+      max-input-variables: 500
+    async:
+      core-pool-size: 4
+      max-pool-size: 8
+      queue-capacity: 200
+      await-termination-seconds: 30
     kafka:
-      topics:
-        decision-request: decision.request
-        decision-result: decision.result
-        strategy-publish: strategy.publish
-        strategy-deploy: strategy.deploy
+      enabled: ${DECISION_ENGINE_KAFKA_ENABLED:true}
+      topic: decision.result
 
-# 日志配置
-logging:
-  level:
-    com.decision.engine: DEBUG
-    org.springframework.kafka: INFO
-    org.springframework.data.redis: INFO
-  pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
-
-# 管理端点配置
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: never
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: decision-engine-api
 
-# Swagger配置
-springfox:
-  documentation:
-    swagger-ui:
-      enabled: true
-    api-docs:
-      enabled: true 
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+logging:
+  level:
+    com.decision.engine: INFO
+    org.springframework.kafka: WARN
+    org.springframework.data.redis: WARN
+    org.drools: WARN
+    org.kie: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} [%X{requestId:-}] - %msg%n"

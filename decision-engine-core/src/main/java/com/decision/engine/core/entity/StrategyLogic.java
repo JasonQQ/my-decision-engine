@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 
@@ -9,10 +10,11 @@ import javax.persistence.*;
  * 策略逻辑实体
  * 策略包中包含的可执行策略逻辑
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "strategy_logic")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class StrategyLogic extends BaseEntity {
 
     @Id
@@ -96,4 +98,4 @@ public class StrategyLogic extends BaseEntity {
         FUNCTION,   // 函数逻辑
         DECISION    // 决策逻辑
     }
-} 
+}

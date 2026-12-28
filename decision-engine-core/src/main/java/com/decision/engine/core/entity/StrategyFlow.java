@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 import java.util.List;
@@ -10,10 +11,11 @@ import java.util.List;
  * 策略流程实体
  * 策略执行流程
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "strategy_flow")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class StrategyFlow extends BaseEntity {
 
     @Id
@@ -69,4 +71,4 @@ public class StrategyFlow extends BaseEntity {
         PARALLEL,    // 并行执行
         CONDITIONAL  // 条件执行
     }
-} 
+}

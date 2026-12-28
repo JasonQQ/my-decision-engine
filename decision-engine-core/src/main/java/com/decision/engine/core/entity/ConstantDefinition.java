@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 
@@ -9,10 +10,11 @@ import javax.persistence.*;
  * 常量定义实体
  * 策略中使用的常量
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "constant_definition")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class ConstantDefinition extends BaseEntity {
 
     @Id
@@ -53,7 +55,7 @@ public class ConstantDefinition extends BaseEntity {
     /**
      * 分组
      */
-    @Column(length = 100)
+    @Column(name = "const_group", length = 100)
     private String group;
 
     public enum ConstantType {
@@ -63,4 +65,4 @@ public class ConstantDefinition extends BaseEntity {
         BOOLEAN,    // 布尔值
         DATE        // 日期
     }
-} 
+}

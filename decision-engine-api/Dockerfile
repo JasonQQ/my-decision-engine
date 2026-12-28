@@ -1,32 +1,31 @@
-# 使用OpenJDK 11作为基础镜像
-FROM openjdk:11-jre-slim
+# syntax=docker/dockerfile:1
 
-# 设置工作目录
-WORKDIR /app
+# ---------- build ----------
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /workspace
 
-# 复制Maven配置文件
+# Copy POMs first for better dependency layer caching.
 COPY pom.xml .
 COPY decision-engine-core/pom.xml decision-engine-core/
 COPY decision-engine-api/pom.xml decision-engine-api/
+COPY decision-engine-sdk/pom.xml decision-engine-sdk/
+COPY decision-engine-conductor/pom.xml decision-engine-conductor/
 
-# 复制源代码
 COPY decision-engine-core/src decision-engine-core/src
 COPY decision-engine-api/src decision-engine-api/src
 
-# 安装Maven
-RUN apt-get update && apt-get install -y maven
+RUN mvn -B -q -DskipTests -pl decision-engine-api -am package
 
-# 编译项目
-RUN mvn clean package -DskipTests
+# ---------- runtime ----------
+FROM eclipse-temurin:17-jre-jammy
+WORKDIR /app
 
-# 复制生成的JAR文件
-COPY decision-engine-api/target/decision-engine-api-*.jar app.jar
+RUN groupadd --system app && useradd --system --gid app --home-dir /app app
+COPY --from=build /workspace/decision-engine-api/target/decision-engine-api-*.jar /app/app.jar
+RUN chown -R app:app /app
+USER app
 
-# 暴露端口
 EXPOSE 8080
+ENV JAVA_OPTS="-XX:MaxRAMPercentage=75 -XX:+UseContainerSupport"
 
-# 设置JVM参数
-ENV JAVA_OPTS="-Xmx512m -Xms256m"
-
-# 启动应用
-ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar app.jar"] 
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

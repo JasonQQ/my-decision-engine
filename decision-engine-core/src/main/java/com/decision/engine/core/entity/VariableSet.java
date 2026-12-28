@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 import java.util.List;
@@ -10,10 +11,11 @@ import java.util.List;
  * 变量集实体
  * 策略中使用的变量集合
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "variable_set")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class VariableSet extends BaseEntity {
 
     @Id
@@ -57,4 +59,4 @@ public class VariableSet extends BaseEntity {
         OUTPUT,         // 输出变量
         INTERMEDIATE    // 中间变量
     }
-} 
+}

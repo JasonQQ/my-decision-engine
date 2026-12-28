@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 import java.time.LocalDateTime;
@@ -11,10 +12,11 @@ import java.util.List;
  * 策略包实体
  * 一个策略工程的生效和发布为一个策略包
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "strategy_package")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class StrategyPackage extends BaseEntity {
 
     @Id
@@ -104,4 +106,4 @@ public class StrategyPackage extends BaseEntity {
         TEST,       // 测试环境
         PROD        // 生产环境
     }
-} 
+}

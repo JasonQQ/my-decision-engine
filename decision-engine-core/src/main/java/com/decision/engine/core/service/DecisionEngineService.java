@@ -1,258 +1,324 @@
 package com.decision.engine.core.service;
 
-import com.decision.engine.core.entity.DecisionResult;
+import com.decision.engine.core.config.DecisionEngineProperties;
+import com.decision.engine.core.domain.DecisionCommand;
+import com.decision.engine.core.domain.DecisionOutcome;
+import com.decision.engine.core.domain.ErrorCode;
+import com.decision.engine.core.domain.RequestIdentifiers;
+import com.decision.engine.core.domain.StrategyDeployment;
+import com.decision.engine.core.domain.StrategyRelease;
+import com.decision.engine.core.domain.exception.DecisionEngineException;
+import com.decision.engine.core.domain.exception.DecisionInProgressException;
+import com.decision.engine.core.domain.exception.IdempotencyConflictException;
+import com.decision.engine.core.domain.exception.InvalidDecisionRequestException;
+import com.decision.engine.core.domain.exception.RuleCompilationException;
+import com.decision.engine.core.domain.exception.RuleExecutionException;
+import com.decision.engine.core.domain.exception.RuleExecutionLimitExceededException;
+import com.decision.engine.core.domain.exception.StrategyNotFoundException;
+import com.decision.engine.core.port.DecisionAsyncExecutor;
+import com.decision.engine.core.port.DecisionEventPublisher;
+import com.decision.engine.core.port.DecisionOutcomeStore;
+import com.decision.engine.core.port.RequestLock;
+import com.decision.engine.core.port.StrategyRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
+import org.slf4j.MDC;
 
-import java.time.LocalDateTime;
-import java.util.HashMap;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
+import java.util.Optional;
 
 /**
- * 决策引擎核心服务
- * 整合Drools、Redis和Kafka
+ * Application service orchestrating a decision request.
+ *
+ * <p>Flow: idempotent replay check → distributed per-request lock → resolve active release →
+ * validate/normalise inputs → execute rules in a bounded engine → persist outcome → publish an
+ * event (best effort).</p>
+ *
+ * <p>Key production properties:</p>
+ * <ul>
+ *   <li>The caller supplied {@code requestId} is the idempotency key. A terminal outcome is
+ *       returned as-is on retry; a concurrent duplicate fails with
+ *       {@code DECISION_IN_PROGRESS} (HTTP 409).</li>
+ *   <li>The release resolved at submission time is pinned for the whole execution, so an
+ *       activation happening concurrently cannot change the rules midway.</li>
+ *   <li>Rule failures are captured as {@code FAILED} outcomes (with a sanitised message) so
+ *       they are stored, queryable and auditable instead of only thrown.</li>
+ *   <li>Redis availability is required for the authoritative outcome/idempotency store; Kafka
+ *       publication is best-effort and never changes the decision.</li>
+ * </ul>
  */
-@Service
 public class DecisionEngineService {
 
     private static final Logger log = LoggerFactory.getLogger(DecisionEngineService.class);
 
-    @Autowired
-    private DroolsRuleService droolsRuleService;
+    private final StrategyRegistry strategyRegistry;
+    private final StrategyExecutor strategyExecutor;
+    private final StrategyInputValidator inputValidator;
+    private final DecisionOutcomeStore outcomeStore;
+    private final RequestLock requestLock;
+    private final DecisionEventPublisher eventPublisher;
+    private final DecisionAsyncExecutor asyncExecutor;
+    private final DecisionEngineMetrics metrics;
+    private final DecisionEngineProperties properties;
+    private final Clock clock;
 
-    @Autowired
-    private RedisService redisService;
-
-    @Autowired
-    private KafkaMessageService kafkaMessageService;
+    public DecisionEngineService(StrategyRegistry strategyRegistry,
+                                 StrategyExecutor strategyExecutor,
+                                 StrategyInputValidator inputValidator,
+                                 DecisionOutcomeStore outcomeStore,
+                                 RequestLock requestLock,
+                                 DecisionEventPublisher eventPublisher,
+                                 DecisionAsyncExecutor asyncExecutor,
+                                 DecisionEngineMetrics metrics,
+                                 DecisionEngineProperties properties,
+                                 Clock clock) {
+        this.strategyRegistry = strategyRegistry;
+        this.strategyExecutor = strategyExecutor;
+        this.inputValidator = inputValidator;
+        this.outcomeStore = outcomeStore;
+        this.requestLock = requestLock;
+        this.eventPublisher = eventPublisher;
+        this.asyncExecutor = asyncExecutor;
+        this.metrics = metrics;
+        this.properties = properties;
+        this.clock = clock;
+    }
 
     /**
-     * 执行决策
+     * Executes a decision synchronously.
      *
-     * @param projectId 策略工程ID
-     * @param inputParams 输入参数
-     * @return 决策结果
+     * @throws DecisionEngineException for request errors (unknown strategy, invalid input,
+     *                                 idempotency conflict, lock contention, storage outage)
      */
-    public Map<String, Object> executeDecision(Long projectId, Map<String, Object> inputParams) {
-        String requestId = generateRequestId();
-        LocalDateTime startTime = LocalDateTime.now();
-        
+    public DecisionOutcome execute(DecisionCommand command) {
+        requireCommand(command);
+        String previousRequestId = MDC.get("requestId");
+        MDC.put("requestId", command.requestId());
         try {
-            log.info("开始执行决策，requestId: {}, projectId: {}", requestId, projectId);
-            
-            // 1. 发送决策请求消息
-            Map<String, Object> requestData = new HashMap<>();
-            requestData.put("requestId", requestId);
-            requestData.put("projectId", projectId);
-            requestData.put("inputParams", inputParams);
-            requestData.put("startTime", startTime);
-            
-            kafkaMessageService.sendDecisionRequest(requestId, requestData);
-            
-            // 2. 获取策略包（从缓存或数据库）
-            Map<String, Object> strategyPackage = getStrategyPackage(projectId);
-            if (strategyPackage == null) {
-                throw new RuntimeException("策略包不存在或未发布");
+            return executeInternal(command);
+        } finally {
+            restoreMdc(previousRequestId);
+        }
+    }
+
+    private DecisionOutcome executeInternal(DecisionCommand command) {
+        DecisionOutcome replay = terminalReplay(command);
+        if (replay != null) {
+            metrics.recordIdempotentReplay();
+            return replay;
+        }
+        RequestLock.Handle lock = acquireLock(command);
+        try {
+            replay = terminalReplay(command);
+            if (replay != null) {
+                metrics.recordIdempotentReplay();
+                return replay;
             }
-            
-            // 3. 执行策略逻辑
-            Map<String, Object> result = executeStrategyLogic(strategyPackage, inputParams);
-            
-            // 4. 存储结果到Redis
-            long ttl = 24 * 60 * 60; // 24小时
-            redisService.storeDecisionResult(requestId, result, ttl);
-            
-            // 5. 发送决策结果消息
-            Map<String, Object> resultData = new HashMap<>();
-            resultData.put("requestId", requestId);
-            resultData.put("projectId", projectId);
-            resultData.put("result", result);
-            resultData.put("status", "SUCCESS");
-            resultData.put("executionTime", System.currentTimeMillis() - startTime.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
-            
-            kafkaMessageService.sendDecisionResult(requestId, resultData);
-            
-            log.info("决策执行完成，requestId: {}, 执行时间: {}ms", requestId, 
-                    System.currentTimeMillis() - startTime.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
-            
-            return result;
-            
-        } catch (Exception e) {
-            log.error("决策执行失败，requestId: {}, projectId: {}", requestId, projectId, e);
-            
-            // 发送失败消息
-            Map<String, Object> errorData = new HashMap<>();
-            errorData.put("requestId", requestId);
-            errorData.put("projectId", projectId);
-            errorData.put("status", "FAILED");
-            errorData.put("errorMessage", e.getMessage());
-            errorData.put("executionTime", System.currentTimeMillis() - startTime.toInstant(java.time.ZoneOffset.UTC).toEpochMilli());
-            
-            kafkaMessageService.sendDecisionResult(requestId, errorData);
-            
-            throw new RuntimeException("决策执行失败: " + e.getMessage(), e);
+            PreparedDecision prepared = prepare(command);
+            DecisionOutcome outcome = run(prepared);
+            persistAndPublish(outcome);
+            return outcome;
+        } finally {
+            lock.release();
         }
     }
 
     /**
-     * 异步执行决策
+     * Submits a decision for asynchronous execution.
      *
-     * @param projectId 策略工程ID
-     * @param inputParams 输入参数
-     * @return CompletableFuture
+     * @return the stored {@code PROCESSING} outcome, or the terminal outcome when the
+     *         requestId was already completed (idempotent replay)
+     * @throws DecisionEngineException when the strategy/inputs are invalid, the request is
+     *                                 already running, or the executor has no capacity
      */
-    public CompletableFuture<Map<String, Object>> executeDecisionAsync(Long projectId, Map<String, Object> inputParams) {
-        return CompletableFuture.supplyAsync(() -> executeDecision(projectId, inputParams));
-    }
-
-    /**
-     * 获取决策结果
-     *
-     * @param requestId 请求ID
-     * @return 决策结果
-     */
-    public Map<String, Object> getDecisionResult(String requestId) {
-        Map<String, Object> result = redisService.getDecisionResult(requestId);
-        
-        if (result == null) {
-            // 如果没有找到结果，返回NOT_FOUND状态
-            Map<String, Object> notFoundResult = new HashMap<>();
-            notFoundResult.put("requestId", requestId);
-            notFoundResult.put("status", "NOT_FOUND");
-            notFoundResult.put("message", "决策结果不存在");
-            return notFoundResult;
-        }
-        
-        // 确保返回的结果包含requestId
-        if (!result.containsKey("requestId")) {
-            result.put("requestId", requestId);
-        }
-        
-        return result;
-    }
-
-    /**
-     * 发布策略包
-     *
-     * @param packageId 策略包ID
-     * @param packageData 策略包数据
-     */
-    public void publishStrategyPackage(Long packageId, Map<String, Object> packageData) {
+    public DecisionOutcome submitAsync(DecisionCommand command) {
+        requireCommand(command);
+        String previousRequestId = MDC.get("requestId");
+        MDC.put("requestId", command.requestId());
         try {
-            log.info("开始发布策略包，packageId: {}", packageId);
-            
-            // 1. 缓存策略包
-            long ttl = 7 * 24 * 60 * 60; // 7天
-            redisService.cacheStrategyPackage(packageId, packageData, ttl);
-            
-            // 2. 发送发布消息
-            Map<String, Object> publishData = new HashMap<>();
-            publishData.put("packageId", packageId);
-            publishData.put("packageData", packageData);
-            publishData.put("publishTime", LocalDateTime.now());
-            
-            kafkaMessageService.sendStrategyPublish(packageId, publishData);
-            
-            log.info("策略包发布完成，packageId: {}", packageId);
-            
-        } catch (Exception e) {
-            log.error("策略包发布失败，packageId: {}", packageId, e);
-            throw new RuntimeException("策略包发布失败: " + e.getMessage(), e);
+            return submitAsyncInternal(command);
+        } finally {
+            restoreMdc(previousRequestId);
         }
     }
 
-    /**
-     * 部署策略包
-     *
-     * @param packageId 策略包ID
-     * @param environment 部署环境
-     */
-    public void deployStrategyPackage(Long packageId, String environment) {
+    private DecisionOutcome submitAsyncInternal(DecisionCommand command) {
+        DecisionOutcome replay = terminalReplay(command);
+        if (replay != null) {
+            metrics.recordIdempotentReplay();
+            return replay;
+        }
+        RequestLock.Handle lock = acquireLock(command);
+        boolean handedOff = false;
         try {
-            log.info("开始部署策略包，packageId: {}, environment: {}", packageId, environment);
-            
-            // 1. 发送部署消息
-            Map<String, Object> deployData = new HashMap<>();
-            deployData.put("packageId", packageId);
-            deployData.put("environment", environment);
-            deployData.put("deployTime", LocalDateTime.now());
-            
-            kafkaMessageService.sendStrategyDeploy(packageId, deployData);
-            
-            log.info("策略包部署消息已发送，packageId: {}, environment: {}", packageId, environment);
-            
-        } catch (Exception e) {
-            log.error("策略包部署失败，packageId: {}", packageId, e);
-            throw new RuntimeException("策略包部署失败: " + e.getMessage(), e);
-        }
-    }
-
-    /**
-     * 生成请求ID
-     */
-    private String generateRequestId() {
-        return UUID.randomUUID().toString().replace("-", "");
-    }
-
-    /**
-     * 获取策略包
-     */
-    private Map<String, Object> getStrategyPackage(Long projectId) {
-        // 先从缓存获取
-        Map<String, Object> cachedPackage = redisService.getCachedStrategyPackage(projectId);
-        if (cachedPackage != null) {
-            return cachedPackage;
-        }
-        
-        // 从数据库获取（这里简化处理，实际应该从数据库查询）
-        // TODO: 实现从数据库获取策略包的逻辑
-        
-        // 为了测试兼容性，返回一个默认的策略包
-        Map<String, Object> defaultPackage = new HashMap<>();
-        defaultPackage.put("projectId", projectId);
-        defaultPackage.put("packageId", 1L);
-        defaultPackage.put("ruleContent", "default");
-        defaultPackage.put("status", "ACTIVE");
-        return defaultPackage;
-    }
-
-    /**
-     * 执行策略逻辑
-     */
-    private Map<String, Object> executeStrategyLogic(Map<String, Object> strategyPackage, Map<String, Object> inputParams) {
-        // 这里简化处理，实际应该根据策略包中的逻辑类型执行不同的逻辑
-        // TODO: 实现具体的策略逻辑执行
-        
-        // 示例：执行Drools规则
-        String ruleContent = (String) strategyPackage.get("ruleContent");
-        if (ruleContent != null && !"default".equals(ruleContent)) {
-            return droolsRuleService.executeRule(ruleContent, inputParams);
-        }
-        
-        // 如果没有规则或使用默认规则，执行简单的业务逻辑
-        Map<String, Object> result = new HashMap<>(inputParams);
-        
-        // 简单的贷款审批逻辑示例
-        Integer age = (Integer) inputParams.get("age");
-        Integer income = (Integer) inputParams.get("income");
-        Integer creditScore = (Integer) inputParams.get("creditScore");
-        
-        if (age != null && income != null && creditScore != null) {
-            boolean loanApproved = age >= 18 && income >= 30000 && creditScore >= 650;
-            result.put("loanApproved", loanApproved);
-            
-            if (loanApproved) {
-                double interestRate = creditScore >= 750 ? 3.5 : 4.5;
-                int maxAmount = income * 10;
-                result.put("interestRate", interestRate);
-                result.put("maxAmount", maxAmount);
+            replay = terminalReplay(command);
+            if (replay != null) {
+                metrics.recordIdempotentReplay();
+                return replay;
+            }
+            PreparedDecision prepared = prepare(command);
+            DecisionOutcome processing =
+                    DecisionOutcome.processing(command, prepared.release(), prepared.startedAt());
+            outcomeStore.save(processing, properties.getOutcomeTtl());
+            try {
+                asyncExecutor.execute(() -> runAsync(prepared, lock));
+                handedOff = true;
+            } catch (RuntimeException e) {
+                try {
+                    outcomeStore.delete(command.requestId());
+                } catch (RuntimeException deleteFailure) {
+                    log.warn("Could not remove PROCESSING outcome after async rejection, requestId={}",
+                            command.requestId(), deleteFailure);
+                }
+                metrics.recordAsyncRejection();
+                throw e;
+            }
+            return processing;
+        } finally {
+            if (!handedOff) {
+                lock.release();
             }
         }
-        
-        return result;
     }
-} 
+
+    /**
+     * Looks up a stored outcome (SUCCESS, FAILED or PROCESSING).
+     */
+    public Optional<DecisionOutcome> findOutcome(String requestId) {
+        String validRequestId = RequestIdentifiers.requireValid(requestId);
+        String previousRequestId = MDC.get("requestId");
+        MDC.put("requestId", validRequestId);
+        try {
+            return outcomeStore.find(validRequestId);
+        } finally {
+            restoreMdc(previousRequestId);
+        }
+    }
+
+    private void runAsync(PreparedDecision prepared, RequestLock.Handle lock) {
+        String requestId = prepared.command().requestId();
+        String previousRequestId = MDC.get("requestId");
+        MDC.put("requestId", requestId);
+        try {
+            DecisionOutcome outcome = run(prepared);
+            persistAndPublish(outcome);
+        } catch (Exception e) {
+            log.error("Async decision execution failed unexpectedly, requestId={}", requestId, e);
+            try {
+                DecisionOutcome failed = DecisionOutcome.failure(
+                        prepared.command(), prepared.release(), ErrorCode.INTERNAL_ERROR,
+                        "internal error", 0, prepared.startedAt(), clock.instant());
+                outcomeStore.save(failed, properties.getOutcomeTtl());
+                metrics.recordOutcome(failed);
+                eventPublisher.publish(failed);
+            } catch (Exception nested) {
+                log.error("Could not persist failed async decision, requestId={}", requestId, nested);
+            }
+        } finally {
+            lock.release();
+            restoreMdc(previousRequestId);
+        }
+    }
+
+    private DecisionOutcome run(PreparedDecision prepared) {
+        StrategyRelease release = prepared.release();
+        DecisionCommand command = prepared.command();
+        Instant startedAt = prepared.startedAt();
+        try {
+            StrategyExecutionResult result = strategyExecutor.execute(release, prepared.input());
+            return DecisionOutcome.success(
+                    command, release, result.facts(), result.firedRules(),
+                    startedAt, clock.instant());
+        } catch (RuleExecutionLimitExceededException e) {
+            log.warn("Decision exceeded rule firing limit, requestId={}, releaseId={}, ruleCode={}",
+                    command.requestId(), release.releaseId(), e.getRuleCode());
+            return DecisionOutcome.failure(command, release, e.getErrorCode(),
+                    "rule execution limit exceeded", 0, startedAt, clock.instant());
+        } catch (RuleCompilationException e) {
+            log.error("Validated strategy failed to compile at execution time, requestId={}, releaseId={}",
+                    command.requestId(), release.releaseId(), e);
+            return DecisionOutcome.failure(command, release, e.getErrorCode(),
+                    "strategy rule compilation failed", 0, startedAt, clock.instant());
+        } catch (RuleExecutionException e) {
+            log.warn("Rule execution failed, requestId={}, releaseId={}, ruleCode={}",
+                    command.requestId(), release.releaseId(), e.getRuleCode(), e);
+            return DecisionOutcome.failure(command, release, e.getErrorCode(),
+                    "rule '" + e.getRuleCode() + "' execution failed",
+                    0, startedAt, clock.instant());
+        } catch (RuntimeException e) {
+            log.error("Unexpected decision execution failure, requestId={}, releaseId={}",
+                    command.requestId(), release.releaseId(), e);
+            return DecisionOutcome.failure(command, release, ErrorCode.INTERNAL_ERROR,
+                    "internal error", 0, startedAt, clock.instant());
+        }
+    }
+
+    private PreparedDecision prepare(DecisionCommand command) {
+        StrategyDeployment deployment = strategyRegistry
+                .activeDeployment(command.projectId(), command.environment())
+                .orElseThrow(() -> new StrategyNotFoundException(command.projectId(), command.environment()));
+        StrategyRelease release = strategyRegistry.findRelease(deployment.releaseId())
+                .orElseThrow(() -> new StrategyNotFoundException(command.projectId(), command.environment()));
+        Map<String, Object> preparedInput =
+                inputValidator.prepare(release.inputVariables(), command.inputParams());
+        return new PreparedDecision(command, release, preparedInput, clock.instant());
+    }
+
+    private void persistAndPublish(DecisionOutcome outcome) {
+        try {
+            outcomeStore.save(outcome, properties.getOutcomeTtl());
+        } finally {
+            metrics.recordOutcome(outcome);
+        }
+        try {
+            eventPublisher.publish(outcome);
+        } catch (RuntimeException e) {
+            // A publisher bug must not turn a successful decision into a failure.
+            metrics.recordEventPublishFailure();
+            log.warn("Decision event publication failed, requestId={}", outcome.requestId(), e);
+        }
+    }
+
+    private DecisionOutcome terminalReplay(DecisionCommand command) {
+        DecisionOutcome existing = outcomeStore.find(command.requestId()).orElse(null);
+        if (existing == null) {
+            return null;
+        }
+        if (!existing.projectId().equals(command.projectId())
+                || !existing.environment().equals(command.environment())) {
+            throw new IdempotencyConflictException(command.requestId());
+        }
+        return existing.status().isTerminal() ? existing : null;
+    }
+
+    private RequestLock.Handle acquireLock(DecisionCommand command) {
+        return requestLock.tryAcquire(command.requestId(), properties.getRequestLockLease())
+                .orElseThrow(() -> {
+                    metrics.recordLockConflict();
+                    return new DecisionInProgressException(command.requestId());
+                });
+    }
+
+    private void requireCommand(DecisionCommand command) {
+        if (command == null) {
+            throw new InvalidDecisionRequestException("decision command must not be null");
+        }
+    }
+
+    private void restoreMdc(String previousRequestId) {
+        if (previousRequestId == null) {
+            MDC.remove("requestId");
+        } else {
+            MDC.put("requestId", previousRequestId);
+        }
+    }
+
+    private record PreparedDecision(
+            DecisionCommand command,
+            StrategyRelease release,
+            Map<String, Object> input,
+            Instant startedAt) {
+    }
+}

@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 
@@ -9,10 +10,11 @@ import javax.persistence.*;
  * 流程步骤实体
  * 策略流程中的具体步骤
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "flow_step")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class FlowStep extends BaseEntity {
 
     @Id
@@ -91,4 +93,4 @@ public class FlowStep extends BaseEntity {
         DECISION,   // 决策节点
         LOOP        // 循环节点
     }
-} 
+}

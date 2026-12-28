@@ -1,19 +1,20 @@
-version: '3.8'
-
 services:
-  # Redis服务
   redis:
-    image: redis:6.2-alpine
+    image: redis:7-alpine
     container_name: decision-engine-redis
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     networks:
       - decision-engine-network
 
-  # Kafka服务
   zookeeper:
     image: confluentinc/cp-zookeeper:7.3.0
     container_name: decision-engine-zookeeper
@@ -41,59 +42,29 @@ services:
     networks:
       - decision-engine-network
 
-  # Conductor服务（可选）
-  conductor-server:
-    image: conductor/conductor-server:3.15.0
-    container_name: decision-engine-conductor-server
-    ports:
-      - "8080:8080"
-    environment:
-      - CONDUCTOR_SERVER_URL=http://localhost:8080
-      - CONDUCTOR_DB_URL=jdbc:mysql://conductor-mysql:3306/conductor
-      - CONDUCTOR_DB_USERNAME=conductor
-      - CONDUCTOR_DB_PASSWORD=conductor
-    depends_on:
-      - conductor-mysql
-    networks:
-      - decision-engine-network
-
-  conductor-mysql:
-    image: mysql:8.0
-    container_name: decision-engine-conductor-mysql
-    environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: conductor
-      MYSQL_USER: conductor
-      MYSQL_PASSWORD: conductor
-    volumes:
-      - conductor_mysql_data:/var/lib/mysql
-    networks:
-      - decision-engine-network
-
-  # 决策引擎API服务
   decision-engine-api:
     build:
       context: .
       dockerfile: decision-engine-api/Dockerfile
     container_name: decision-engine-api
     ports:
-      - "8081:8080"
+      - "8080:8080"
     environment:
-      - SPRING_PROFILES_ACTIVE=docker
-      - SPRING_REDIS_HOST=redis
-      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:29092
-      - CONDUCTOR_SERVER_URL=http://conductor-server:8080
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      DECISION_ENGINE_INFRASTRUCTURE: redis
+      DECISION_ENGINE_KAFKA_ENABLED: "true"
+      DECISION_ENGINE_DEFAULT_ENVIRONMENT: prod
     depends_on:
-      - redis
-      - kafka
-      - conductor-server
+      redis:
+        condition: service_healthy
     networks:
       - decision-engine-network
 
 volumes:
   redis_data:
-  conductor_mysql_data:
 
 networks:
   decision-engine-network:
-    driver: bridge 
+    driver: bridge

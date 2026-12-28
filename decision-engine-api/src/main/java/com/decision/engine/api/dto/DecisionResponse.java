@@ -1,172 +1,76 @@
 package com.decision.engine.api.dto;
 
-import java.util.Map;
+import com.decision.engine.core.domain.DecisionOutcome;
+import com.decision.engine.core.domain.ValidationProblem;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 /**
- * 决策响应DTO
+ * 决策响应DTO. Used both for successful/async responses and for error responses.
  */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
 public class DecisionResponse {
 
-    /**
-     * 请求ID
-     */
+    /** 请求ID */
     private String requestId;
 
-    /**
-     * 策略工程ID
-     */
+    /** 策略工程ID */
     private Long projectId;
 
-    /**
-     * 状态：SUCCESS-成功，FAILED-失败，PROCESSING-处理中，NOT_FOUND-未找到
-     */
+    /** 决策环境 */
+    private String environment;
+
+    /** SUCCESS / FAILED / PROCESSING */
     private String status;
 
-    /**
-     * 决策结果
-     */
+    /** 决策结果（仅 SUCCESS） */
     private Map<String, Object> result;
 
-    /**
-     * 错误信息
-     */
+    /** 稳定的机器可读错误码 */
+    private String errorCode;
+
+    /** 面向调用方的错误信息（不含内部堆栈） */
     private String errorMessage;
 
-    /**
-     * 执行时间（毫秒）
-     */
-    private Long executionTime;
+    /** 字段级校验问题（仅校验失败时） */
+    private List<ValidationProblem> errors;
 
-    /**
-     * 响应时间
-     */
-    private LocalDateTime responseTime = LocalDateTime.now();
+    /** 触发规则条数 */
+    private Integer firedRules;
 
-    // Constructors
-    public DecisionResponse() {}
+    /** 执行耗时（毫秒） */
+    private Long durationMs;
 
-    public DecisionResponse(String requestId, Long projectId, String status, Map<String, Object> result, 
-                          String errorMessage, Long executionTime, LocalDateTime responseTime) {
-        this.requestId = requestId;
-        this.projectId = projectId;
-        this.status = status;
-        this.result = result;
-        this.errorMessage = errorMessage;
-        this.executionTime = executionTime;
-        this.responseTime = responseTime;
+    /** 执行所用的策略版本 */
+    private String strategyReleaseId;
+    private String strategyVersion;
+
+    /** 响应生成时间 */
+    private Instant responseTime;
+
+    public static DecisionResponse from(DecisionOutcome outcome) {
+        return DecisionResponse.builder()
+                .requestId(outcome.requestId())
+                .projectId(outcome.projectId())
+                .environment(outcome.environment())
+                .status(outcome.status().name())
+                .result(outcome.result())
+                .errorCode(outcome.errorCode() == null ? null : outcome.errorCode().name())
+                .errorMessage(outcome.errorMessage())
+                .firedRules(outcome.firedRules())
+                .durationMs(outcome.durationMs())
+                .strategyReleaseId(outcome.strategyReleaseId())
+                .strategyVersion(outcome.strategyVersion())
+                .responseTime(Instant.now())
+                .build();
     }
-
-    // Getters and Setters
-    public String getRequestId() {
-        return requestId;
-    }
-
-    public void setRequestId(String requestId) {
-        this.requestId = requestId;
-    }
-
-    public Long getProjectId() {
-        return projectId;
-    }
-
-    public void setProjectId(Long projectId) {
-        this.projectId = projectId;
-    }
-
-    public String getStatus() {
-        return status;
-    }
-
-    public void setStatus(String status) {
-        this.status = status;
-    }
-
-    public Map<String, Object> getResult() {
-        return result;
-    }
-
-    public void setResult(Map<String, Object> result) {
-        this.result = result;
-    }
-
-    public String getErrorMessage() {
-        return errorMessage;
-    }
-
-    public void setErrorMessage(String errorMessage) {
-        this.errorMessage = errorMessage;
-    }
-
-    public Long getExecutionTime() {
-        return executionTime;
-    }
-
-    public void setExecutionTime(Long executionTime) {
-        this.executionTime = executionTime;
-    }
-
-    public LocalDateTime getResponseTime() {
-        return responseTime;
-    }
-
-    public void setResponseTime(LocalDateTime responseTime) {
-        this.responseTime = responseTime;
-    }
-
-    // Builder pattern
-    public static Builder builder() {
-        return new Builder();
-    }
-
-    public static class Builder {
-        private String requestId;
-        private Long projectId;
-        private String status;
-        private Map<String, Object> result;
-        private String errorMessage;
-        private Long executionTime;
-        private LocalDateTime responseTime = LocalDateTime.now();
-
-        public Builder requestId(String requestId) {
-            this.requestId = requestId;
-            return this;
-        }
-
-        public Builder projectId(Long projectId) {
-            this.projectId = projectId;
-            return this;
-        }
-
-        public Builder status(String status) {
-            this.status = status;
-            return this;
-        }
-
-        public Builder result(Map<String, Object> result) {
-            this.result = result;
-            return this;
-        }
-
-        public Builder errorMessage(String errorMessage) {
-            this.errorMessage = errorMessage;
-            return this;
-        }
-
-        public Builder executionTime(Long executionTime) {
-            this.executionTime = executionTime;
-            return this;
-        }
-
-        public Builder responseTime(LocalDateTime responseTime) {
-            this.responseTime = responseTime;
-            return this;
-        }
-
-        public DecisionResponse build() {
-            return new DecisionResponse(requestId, projectId, status, result, errorMessage, executionTime, responseTime);
-        }
-    }
-} 
+}

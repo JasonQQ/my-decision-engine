@@ -1,7 +1,8 @@
 package com.decision.engine.core.entity;
 
-import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
 import javax.persistence.*;
 import java.time.LocalDateTime;
@@ -11,10 +12,11 @@ import java.util.Map;
  * 决策结果实体
  * 存储策略执行结果到Redis
  */
-@Data
+@Getter
+@Setter
 @Entity
 @Table(name = "decision_result")
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(of = "id")
 public class DecisionResult extends BaseEntity {
 
     @Id
@@ -115,4 +117,4 @@ public class DecisionResult extends BaseEntity {
         FAILED,     // 失败
         TIMEOUT     // 超时
     }
-} 
+}

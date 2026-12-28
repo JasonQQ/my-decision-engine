@@ -1,0 +1,12 @@
+# Local / single-node demo profile. Not for production:
+# state is in-process and is lost on restart, and it cannot be shared across replicas.
+decision:
+  engine:
+    infrastructure: memory
+    kafka:
+      enabled: false
+
+management:
+  health:
+    redis:
+      enabled: false
