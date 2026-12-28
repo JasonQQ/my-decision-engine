@@ -66,7 +66,7 @@
 
 1. **克隆项目**
 ```bash
-git clone https://github.com/your-repo/my-decision-engine.git
+git clone https://github.com/JasonQQ/my-decision-engine.git
 cd my-decision-engine
 ```
 
@@ -305,10 +305,6 @@ logging:
 
 ## 许可证
 
-本项目采用 MIT 许可证 - 查看 [LICENSE](LICENSE) 文件了解详情。
-
-## 联系方式
-
-- 项目主页: https://github.com/your-repo/my-decision-engine
-- 问题反馈: https://github.com/your-repo/my-decision-engine/issues
-- 邮箱: your-email@example.com 
+- 本项目采用 MIT 许可证 - 查看 [LICENSE](LICENSE) 文件了解详情。
+- 项目主页: https://github.com/JasonQQ/my-decision-engine
+- 问题反馈: https://github.com/JasonQQ/my-decision-engine/issues
